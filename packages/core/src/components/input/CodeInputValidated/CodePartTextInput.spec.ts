@@ -134,6 +134,7 @@ describe('CodePartTextInput.vue', () => {
     })
 
     const inputElement = wrapper.find('input')
+    inputElement.element.value = '5'
     const inputEvent = new InputEvent('input', {
       bubbles: true,
       cancelable: true,

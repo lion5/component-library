@@ -41,6 +41,7 @@
 import { computed, ref, watch } from 'vue'
 import CodePartTextInput from './CodePartTextInput.vue'
 import { ErrorMessage, useField } from 'vee-validate'
+import { allowedCodeCharacters } from './codeInputValidation'
 
 const props = withDefaults(
   defineProps<{
@@ -126,7 +127,8 @@ function handleInput(index: number, value: string) {
     code.value.slice(0, index * props.partLength) +
     value +
     code.value.slice((index + 1) * props.partLength)
-  handleNavigation(index)
+  // No navigation here: the CodePartTextInput emits `change-input` itself and moving the focus
+  // back to `index` would undo it (e.g. jumping back to the previous field after a deletion).
 }
 
 function handlePaste(value: string) {
@@ -143,18 +145,33 @@ function checkAndEmitCompleteCode(value: string) {
   }
 }
 
-function handleWrongFieldInput({ index, key }: { index: number; key: string }) {
-  const normalizedKey = key.toUpperCase()
-  code.value = code.value + normalizedKey
-  handleNavigation(index)
+function handleWrongFieldInput({ key }: { index: number; key: string }) {
+  const maxLength = props.partLength * props.partNumber
+  const normalizedKey = key
+    .toUpperCase()
+    .replace(new RegExp(`[^${allowedCodeCharacters}]`, 'g'), '')
+  code.value = (code.value + normalizedKey).slice(0, maxLength)
+
+  const focusIndex = Math.min(
+    Math.floor(code.value.length / props.partLength),
+    props.partNumber - 1
+  )
+  handleNavigation(focusIndex)
 }
 
 function handleNavigation(index: number) {
   if (index < 0 || index >= props.partNumber) {
     return
   }
-  const targetInput = inputRefs.value[index]?.$el.querySelector('input')
-  targetInput?.focus()
+  const targetInput: HTMLInputElement | null | undefined =
+    inputRefs.value[index]?.$el.querySelector('input')
+  if (!targetInput) {
+    return
+  }
+  targetInput.focus()
+  // Continue typing / deleting at the end of the field
+  const end = targetInput.value.length
+  targetInput.setSelectionRange(end, end)
 }
 </script>
 

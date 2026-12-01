@@ -15,7 +15,10 @@
       :placeholder="placeholder"
       :style="`--input-size: ${maxChars}ch;`"
       :value="code"
+      autocapitalize="characters"
       autocomplete="off"
+      autocorrect="off"
+      spellcheck="false"
       @keydown="handleKeydown"
       @input.capture="addInput"
       @paste.prevent="handlePasteEvent"
@@ -55,65 +58,97 @@ const emit = defineEmits<{
 }>()
 
 const handlePasteEvent = (event: ClipboardEvent) => {
-  const newCode = code.value + event.clipboardData?.getData('text/plain') || ''
+  const newCode = code.value + (event.clipboardData?.getData('text/plain') || '')
   const normalizedNewCode = normalizeInputCode(newCode)
   emit('handle-paste', normalizedNewCode)
 }
 
+/**
+ * Handles every change of the field value (typing, deleting, IME composition, paste, autofill).
+ *
+ * Virtual keyboards (e.g. SwiftKey, Gboard, Samsung Keyboard on Android) don't tell in `keydown`
+ * which key was pressed (`key: 'Unidentified' | 'Process'`, keyCode 229). The actual change is
+ * only available here, so all editing and navigation logic lives in the input event.
+ */
 const addInput = (event: Event) => {
-  // Find the first empty field index by checking the complete code
-  const key = (event as InputEvent).data || ''
-  const completeCode = props.code
-  const firstEmptyFieldIndex = Math.floor(completeCode.length / props.maxChars)
+  const input = event.target as HTMLInputElement
+  const inputType = (event as InputEvent).inputType ?? ''
+  const oldValue = code.value
+  const newValue = normalizeInputCode(input.value).substring(0, props.maxChars)
+  // `inputType` is missing in older browsers, so the length diff is the fallback.
+  // Composition rewrites (`insertCompositionText` with the whole word) are detected by the diff too.
+  const isDeletion = inputType.startsWith('delete') || newValue.length < oldValue.length
+  const isInsertion = !isDeletion && newValue.length > oldValue.length
 
-  // Only redirect if we're adding a character, not deleting
-  if (key && props.index !== firstEmptyFieldIndex) {
-    // Clear the field immediately
-    const input = event.target as HTMLInputElement
-    input.value = ''
-    code.value = ''
-
-    emit('wrong-field-input', { index: firstEmptyFieldIndex, key })
+  // Only redirect added characters, never deletions or rewrites of the field's own text
+  const firstEmptyFieldIndex = Math.floor(props.code.length / props.maxChars)
+  if (isInsertion && props.index !== firstEmptyFieldIndex) {
+    input.value = oldValue
+    emit('wrong-field-input', {
+      index: firstEmptyFieldIndex,
+      key: newValue.substring(oldValue.length)
+    })
     return
   }
 
-  const codeInput = (event.target as { value: string } | null)?.value || ''
-
-  const index = (event.target as { selectionStart: number } | null)?.selectionStart || 0
-
-  const currentCodeLength = code.value.length
-  const normalizedNewCode = normalizeInputCode(codeInput)
-
-  if (currentCodeLength !== normalizedNewCode.length) {
-    if (index === 0) {
-      emit('change-input', props.index - 1)
-    }
-
-    if (index >= props.maxChars) {
-      emit('change-input', props.index + 1)
-    }
-
-    code.value = normalizedNewCode.substring(0, props.maxChars)
+  // Show the normalized value immediately, even if it equals the old value (no re-render then).
+  // Only touch the DOM if needed, as setting the value interrupts an active IME composition.
+  if (input.value !== newValue) {
+    input.value = newValue
   }
-}
-const handleKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Backspace' && (code.value.length === 1 || code.value.length === 0)) {
-    event.preventDefault()
-    code.value = ''
+  if (newValue !== oldValue) {
+    code.value = newValue
+  }
+
+  if (isDeletion && newValue.length === 0) {
+    // Jump back as soon as the field gets empty: on virtual keyboards a Backspace in an
+    // already empty field fires no input event and an unidentifiable keydown only.
     emit('change-input', props.index - 1)
-  }
-
-  if (event.key !== 'Backspace' && code.value.length === props.maxChars) {
+  } else if (isInsertion && newValue.length === props.maxChars) {
     emit('change-input', props.index + 1)
   }
+}
 
-  const key = event.key.toUpperCase()
-  const regex = new RegExp(`[${allowedCodeCharacters}]`)
-  if (
-    !regex.test(key) &&
-    !['BACKSPACE', 'ARROWLEFT', 'ARROWRIGHT', 'DELETE'].includes(event.key.toUpperCase())
-  ) {
+/**
+ * Keydown events of virtual keyboards / IMEs don't contain the pressed key
+ * (Chrome Android: `Unidentified`, Firefox Android: `Process`, keyCode 229 for both).
+ */
+const isImeKeyEvent = (event: KeyboardEvent) =>
+  event.isComposing ||
+  event.keyCode === 229 ||
+  event.key === 'Unidentified' ||
+  event.key === 'Process'
+
+const isCodeCharacterKey = (event: KeyboardEvent) =>
+  event.key.length === 1 &&
+  !event.ctrlKey &&
+  !event.metaKey &&
+  !event.altKey &&
+  normalizeInputCode(event.key).length === 1
+
+/**
+ * Navigation for hardware keyboards only. Everything else is handled in `addInput`.
+ */
+const handleKeydown = (event: KeyboardEvent) => {
+  if (isImeKeyEvent(event)) {
+    return
+  }
+  const input = event.target as HTMLInputElement
+
+  if (event.key === 'Backspace' && input.value.length === 0) {
     event.preventDefault()
+    emit('change-input', props.index - 1)
+    return
+  }
+
+  // Typing at the end of a full field continues in the next field
+  if (
+    isCodeCharacterKey(event) &&
+    input.value.length >= props.maxChars &&
+    input.selectionStart === input.value.length &&
+    input.selectionEnd === input.value.length
+  ) {
+    emit('change-input', props.index + 1)
   }
 }
 
