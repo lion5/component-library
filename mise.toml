@@ -1,0 +1,8 @@
+# Tool versions for local development and the Docker sandbox.
+# Install with `mise install`. CI sets its own versions in .github/workflows.
+[tools]
+node = "26.15.0"
+bun = "1.4.5"
+
+[settings]
+lockfile = true
